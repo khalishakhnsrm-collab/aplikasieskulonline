@@ -1,0 +1,993 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sistem Ekstrakurikuler Online</title>
+    <!-- Muat Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Muat Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f9fb;
+        }
+        .scroll-container {
+            max-height: calc(100vh - 16rem); /* Adjust based on header/footer size */
+            overflow-y: auto;
+        }
+        .card {
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+        }
+        .loader {
+            border-top-color: #3498db;
+            -webkit-animation: spin 1s linear infinite;
+            animation: spin 1s linear infinite;
+        }
+
+        @-webkit-keyframes spin {
+            0% { -webkit-transform: rotate(0deg); }
+            100% { -webkit-transform: rotate(360deg); }
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="min-h-screen">
+    <div id="app" class="flex flex-col min-h-screen">
+        <!-- Header -->
+        <header class="bg-indigo-600 text-white shadow-lg p-4 sticky top-0 z-10">
+            <div class="flex justify-between items-center max-w-7xl mx-auto">
+                <h1 class="text-2xl font-bold">E-Eskul: Sistem Manajemen</h1>
+                <div id="auth-status" class="flex items-center space-x-3">
+                    <span id="user-role" class="px-3 py-1 bg-indigo-700 text-sm font-semibold rounded-full hidden"></span>
+                    <button id="logout-btn" class="text-sm hover:text-indigo-200 transition hidden" onclick="handleLogout()">Keluar</button>
+                    <div id="loading-indicator" class="loader ease-linear rounded-full border-4 border-t-4 border-gray-200 h-6 w-6 hidden"></div>
+                </div>
+            </div>
+        </header>
+
+        <!-- Main Content Area -->
+        <main class="flex-grow p-4 md:p-8 max-w-7xl mx-auto w-full">
+            <div id="content">
+                <!-- Content will be rendered here -->
+            </div>
+        </main>
+
+        <!-- Modals/Overlay -->
+        <div id="modal-container" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50 hidden">
+            <!-- Modal content goes here -->
+        </div>
+    </div>
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, onSnapshot, collection, query, where, addDoc, serverTimestamp, setLogLevel, getDocs, updateDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global Firebase variables
+        let app;
+        let db;
+        let auth;
+        let userId = '';
+        let userRole = '';
+        let appInitialized = false;
+
+        // --- HARDCODED PASSWORDS ---
+        const ROLE_PASSWORDS = {
+            'siswa': '123',
+            'pembina': '456',
+            'admin': '789'
+        };
+
+        // Constants and initial data
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-ekskul-app';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        const COLLECTION_USERS = `/artifacts/${appId}/public/data/users`;
+        const COLLECTION_ACTIVITIES = `/artifacts/${appId}/public/data/activities`;
+        const COLLECTION_ATTENDANCE = `/artifacts/${appId}/public/data/attendance`;
+        const ESKUL_LIST = ["Voli", "Basket", "Badminton", "Tari", "Theater", "Pramuka", "Futsal", "Handball"];
+
+        // --- Utility Functions ---
+
+        function showLoading() {
+            document.getElementById('loading-indicator').classList.remove('hidden');
+        }
+
+        function hideLoading() {
+            document.getElementById('loading-indicator').classList.add('hidden');
+        }
+
+        function showModal(content) {
+            const modalContainer = document.getElementById('modal-container');
+            modalContainer.innerHTML = content;
+            modalContainer.classList.remove('hidden');
+        }
+
+        function closeModal() {
+            document.getElementById('modal-container').classList.add('hidden');
+        }
+
+        // --- Core Application Logic ---
+
+        async function initFirebase() {
+            try {
+                setLogLevel('Debug');
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        await fetchUserProfile(userId);
+                    } else {
+                        // Attempt to sign in if not already done
+                        if (!initialAuthToken) {
+                            await signInAnonymously(auth);
+                        } else {
+                            await signInWithCustomToken(auth, initialAuthToken);
+                        }
+                    }
+                    if (!appInitialized) {
+                        await initializeAppData();
+                        appInitialized = true;
+                    }
+                });
+
+            } catch (error) {
+                console.error("Error initializing Firebase:", error);
+                document.getElementById('content').innerHTML = `<p class="text-red-600 font-semibold">Gagal memuat aplikasi. Cek konsol untuk detail kesalahan.</p>`;
+            }
+        }
+
+        async function fetchUserProfile(uid) {
+            const userRef = doc(db, COLLECTION_USERS, uid);
+            const userSnap = await getDoc(userRef);
+
+            const userRoleElement = document.getElementById('user-role');
+            const logoutBtn = document.getElementById('logout-btn');
+
+            if (userSnap.exists()) {
+                const userData = userSnap.data();
+                userRole = userData.role;
+                userRoleElement.textContent = `Peran: ${userData.role.charAt(0).toUpperCase() + userData.role.slice(1)}`;
+                userRoleElement.classList.remove('hidden');
+                logoutBtn.classList.remove('hidden');
+                renderApp();
+            } else {
+                // User exists but has no role yet -> force role selection/setup
+                userRole = '';
+                userRoleElement.classList.add('hidden');
+                logoutBtn.classList.add('hidden');
+                renderRoleSetup();
+            }
+        }
+
+        async function initializeAppData() {
+            // 1. Check/Seed initial activities
+            const q = query(collection(db, COLLECTION_ACTIVITIES));
+            const activitiesSnap = await getDocs(q);
+            if (activitiesSnap.empty) {
+                console.log("Seeding initial activities...");
+                for (const name of ESKUL_LIST) {
+                    await setDoc(doc(collection(db, COLLECTION_ACTIVITIES)), {
+                        name: name,
+                        coachId: '', // Unassigned initially
+                        description: `Ekstrakurikuler ${name} untuk siswa yang bersemangat.`,
+                        coachName: 'Belum Ditugaskan'
+                    });
+                }
+            }
+        }
+
+        // --- Role Setup View (Initial Setup with Password) ---
+
+        function renderRoleSetup() {
+            const content = document.getElementById('content');
+            content.innerHTML = `
+                <div class="bg-white p-8 rounded-xl shadow-2xl max-w-md mx-auto mt-16">
+                    <h2 class="text-2xl font-bold text-gray-800 mb-6">Pilih Peran & Masukkan Kata Sandi</h2>
+                    <p class="text-sm text-gray-600 mb-6">Masukkan nama Anda dan pilih peran, lalu masukkan kata sandi yang sesuai.</p>
+                    
+                    <form id="role-setup-form">
+                        <div class="mb-4">
+                            <label class="block text-gray-700 text-sm font-bold mb-2" for="user-name">Nama Anda</label>
+                            <input class="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:ring-2 focus:ring-indigo-500" id="user-name" type="text" placeholder="Cth: Budi Santoso" required>
+                        </div>
+
+                        <div class="mb-4">
+                            <label class="block text-gray-700 text-sm font-bold mb-2" for="user-role-select">Pilih Peran</label>
+                            <select class="shadow border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none focus:ring-2 focus:ring-indigo-500" id="user-role-select" required>
+                                <option value="" disabled selected>Pilih salah satu...</option>
+                                <option value="siswa">Siswa (Password: 123)</option>
+                                <option value="pembina">Pembina (Password: 456)</option>
+                                <option value="admin">Admin (Password: 789)</option>
+                            </select>
+                        </div>
+                        
+                        <div class="mb-6">
+                            <label class="block text-gray-700 text-sm font-bold mb-2" for="user-password">Kata Sandi Peran</label>
+                            <input class="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 mb-3 leading-tight focus:outline-none focus:ring-2 focus:ring-indigo-500" id="user-password" type="password" placeholder="Masukkan kata sandi peran" required>
+                            <p id="password-error" class="text-red-500 text-xs italic hidden">Kata sandi salah atau peran belum dipilih.</p>
+                        </div>
+                        
+                        <div class="flex items-center justify-between">
+                            <button class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded-lg focus:outline-none focus:ring-4 focus:ring-indigo-300 transition duration-150" type="submit">
+                                Simpan & Masuk
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            `;
+
+            document.getElementById('role-setup-form').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                showLoading();
+                const name = document.getElementById('user-name').value;
+                const role = document.getElementById('user-role-select').value;
+                const password = document.getElementById('user-password').value;
+                const errorElement = document.getElementById('password-error');
+                errorElement.classList.add('hidden');
+                
+                // 1. Check Password
+                if (!ROLE_PASSWORDS[role] || ROLE_PASSWORDS[role] !== password) {
+                    errorElement.classList.remove('hidden');
+                    hideLoading();
+                    return;
+                }
+                
+                try {
+                    // 2. Save Role and Name to Firestore
+                    await setDoc(doc(db, COLLECTION_USERS, userId), {
+                        name: name,
+                        role: role,
+                        createdAt: serverTimestamp()
+                    });
+                    // 3. Refresh profile data
+                    await fetchUserProfile(userId);
+                } catch (error) {
+                    console.error("Error setting up role:", error);
+                    alert("Gagal menyimpan peran. Coba lagi.");
+                } finally {
+                    hideLoading();
+                }
+            });
+        }
+
+        function handleLogout() {
+            signOut(auth).then(() => {
+                userRole = '';
+                userId = '';
+                document.getElementById('user-role').classList.add('hidden');
+                document.getElementById('logout-btn').classList.add('hidden');
+                renderRoleSetup(); // Redirect to setup/login screen
+            }).catch((error) => {
+                console.error("Logout error:", error);
+            });
+        }
+
+        // --- Main Rendering Switcher ---
+
+        function renderApp() {
+            if (!userRole) {
+                renderRoleSetup();
+                return;
+            }
+
+            switch (userRole) {
+                case 'admin':
+                    renderAdminDashboard();
+                    break;
+                case 'pembina':
+                    renderPembinaDashboard();
+                    break;
+                case 'siswa':
+                    renderSiswaDashboard();
+                    break;
+                default:
+                    renderRoleSetup();
+                    break;
+            }
+        }
+
+        // --- ADMIN VIEW (Mengurus Ekstrakurikuler) ---
+
+        function renderAdminDashboard() {
+            const content = document.getElementById('content');
+            content.innerHTML = `
+                <h2 class="text-3xl font-bold text-gray-800 mb-6">Dashboard Admin</h2>
+                <button class="bg-green-600 hover:bg-green-700 text-white font-semibold py-2 px-4 rounded-lg mb-6 flex items-center" onclick="showAddActivityModal()">
+                    <i data-lucide="plus-circle" class="w-5 h-5 mr-2"></i> Tambah Ekstrakurikuler Baru
+                </button>
+                <div id="admin-activity-list">
+                    <p class="text-gray-500">Memuat daftar ekstrakurikuler...</p>
+                </div>
+            `;
+            lucide.createIcons(); // Re-render lucide icons
+            listenForActivities(renderActivityList);
+        }
+
+        function listenForActivities(callback) {
+            const q = query(collection(db, COLLECTION_ACTIVITIES));
+            onSnapshot(q, (snapshot) => {
+                const activities = [];
+                snapshot.forEach(doc => {
+                    activities.push({ id: doc.id, ...doc.data() });
+                });
+                callback(activities);
+                // Also fetch all users for the assignment dropdown
+                listenForUsers(renderActivityList, activities); 
+            }, (error) => {
+                console.error("Error listening to activities:", error);
+                document.getElementById('admin-activity-list').innerHTML = `<p class="text-red-500">Gagal memuat data kegiatan.</p>`;
+            });
+        }
+        
+        // Cache users and activities globally for assignment logic
+        let allUsers = [];
+        let currentActivities = [];
+
+        function listenForUsers(callback, activities) {
+             currentActivities = activities;
+             const q = query(collection(db, COLLECTION_USERS));
+             onSnapshot(q, (snapshot) => {
+                 allUsers = [];
+                 snapshot.forEach(doc => {
+                     allUsers.push({ id: doc.id, ...doc.data() });
+                 });
+                 // Re-render activities with updated user list
+                 callback(currentActivities); 
+             }, (error) => {
+                 console.error("Error listening to users:", error);
+             });
+         }
+
+
+        function renderActivityList(activities) {
+            const listContainer = document.getElementById('admin-activity-list');
+            if (!listContainer) return;
+
+            if (activities.length === 0) {
+                listContainer.innerHTML = `<p class="text-gray-600 p-4 border rounded-lg bg-yellow-50">Belum ada ekstrakurikuler yang terdaftar.</p>`;
+                return;
+            }
+
+            const html = activities.map(activity => {
+                const isAssigned = activity.coachId && activity.coachId !== '';
+                const coachName = activity.coachName || 'Belum Ditugaskan';
+                return `
+                    <div class="bg-white p-5 rounded-xl card mb-4 border-l-4 ${isAssigned ? 'border-indigo-500' : 'border-yellow-500'}">
+                        <div class="flex justify-between items-start">
+                            <h3 class="text-xl font-semibold text-gray-800">${activity.name}</h3>
+                            <div class="flex space-x-2">
+                                <button class="text-blue-600 hover:text-blue-800 p-1 rounded-full hover:bg-blue-50 transition" onclick="showEditActivityModal('${activity.id}', '${activity.name}', '${activity.description}', '${activity.coachId}')">
+                                    <i data-lucide="edit-3" class="w-5 h-5"></i>
+                                </button>
+                                <button class="text-red-600 hover:text-red-800 p-1 rounded-full hover:bg-red-50 transition" onclick="deleteActivity('${activity.id}', '${activity.name}')">
+                                    <i data-lucide="trash-2" class="w-5 h-5"></i>
+                                </button>
+                            </div>
+                        </div>
+                        <p class="text-gray-600 mt-2">${activity.description}</p>
+                        <div class="mt-3 text-sm flex items-center space-x-2">
+                            <i data-lucide="user-check" class="w-4 h-4 text-indigo-600"></i>
+                            <span class="font-medium">Pembina:</span>
+                            <span class="${isAssigned ? 'text-green-600' : 'text-yellow-600'}">${coachName}</span>
+                            <button class="text-indigo-600 hover:text-indigo-800 text-xs ml-3 border border-indigo-200 py-1 px-2 rounded-lg" onclick="showAssignCoachModal('${activity.id}')">
+                                ${isAssigned ? 'Ganti Pembina' : 'Tugaskan Pembina'}
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            listContainer.innerHTML = html;
+            lucide.createIcons();
+        }
+
+        // --- Admin Activity Management Functions ---
+
+        async function saveActivity(id, name, description) {
+            if (!name || !description) return;
+            showLoading();
+            try {
+                const activityRef = id ? doc(db, COLLECTION_ACTIVITIES, id) : doc(collection(db, COLLECTION_ACTIVITIES));
+                await setDoc(activityRef, {
+                    name: name,
+                    description: description,
+                    coachId: id ? (await getDoc(activityRef)).data().coachId || '' : '',
+                    coachName: id ? (await getDoc(activityRef)).data().coachName || 'Belum Ditugaskan' : 'Belum Ditugaskan'
+                }, { merge: true });
+                closeModal();
+            } catch (error) {
+                console.error("Error saving activity:", error);
+                alert("Gagal menyimpan data ekstrakurikuler.");
+            } finally {
+                hideLoading();
+            }
+        }
+
+        function showAddActivityModal() {
+            showModal(`
+                <div class="bg-white p-6 rounded-xl w-full max-w-md card">
+                    <h3 class="text-2xl font-bold mb-4">Tambah Ekstrakurikuler</h3>
+                    <form id="activity-form" onsubmit="event.preventDefault(); saveActivity(null, document.getElementById('activity-name').value, document.getElementById('activity-desc').value);">
+                        <div class="mb-4">
+                            <label class="block text-gray-700 font-medium mb-1" for="activity-name">Nama Kegiatan</label>
+                            <input type="text" id="activity-name" class="w-full p-2 border border-gray-300 rounded-lg" required>
+                        </div>
+                        <div class="mb-4">
+                            <label class="block text-gray-700 font-medium mb-1" for="activity-desc">Deskripsi</label>
+                            <textarea id="activity-desc" class="w-full p-2 border border-gray-300 rounded-lg" rows="3" required></textarea>
+                        </div>
+                        <div class="flex justify-end space-x-3">
+                            <button type="button" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-2 px-4 rounded-lg" onclick="closeModal()">Batal</button>
+                            <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 px-4 rounded-lg">Simpan</button>
+                        </div>
+                    </form>
+                </div>
+            `);
+        }
+
+        function showEditActivityModal(id, name, description, coachId) {
+             showModal(`
+                 <div class="bg-white p-6 rounded-xl w-full max-w-md card">
+                     <h3 class="text-2xl font-bold mb-4">Edit Ekstrakurikuler</h3>
+                     <form id="activity-form" onsubmit="event.preventDefault(); saveActivity('${id}', document.getElementById('activity-name-edit').value, document.getElementById('activity-desc-edit').value);">
+                         <div class="mb-4">
+                             <label class="block text-gray-700 font-medium mb-1" for="activity-name-edit">Nama Kegiatan</label>
+                             <input type="text" id="activity-name-edit" class="w-full p-2 border border-gray-300 rounded-lg" value="${name}" required>
+                         </div>
+                         <div class="mb-4">
+                             <label class="block text-gray-700 font-medium mb-1" for="activity-desc-edit">Deskripsi</label>
+                             <textarea id="activity-desc-edit" class="w-full p-2 border border-gray-300 rounded-lg" rows="3" required>${description}</textarea>
+                         </div>
+                         <div class="flex justify-end space-x-3">
+                             <button type="button" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-2 px-4 rounded-lg" onclick="closeModal()">Batal</button>
+                             <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 px-4 rounded-lg">Update</button>
+                         </div>
+                     </form>
+                 </div>
+             `);
+         }
+
+        async function deleteActivity(id, name) {
+            if (window.confirm(`Yakin ingin menghapus ekstrakurikuler "${name}"? Tindakan ini tidak dapat dibatalkan.`)) {
+                showLoading();
+                try {
+                    await deleteDoc(doc(db, COLLECTION_ACTIVITIES, id));
+                } catch (error) {
+                    console.error("Error deleting activity:", error);
+                    alert("Gagal menghapus ekstrakurikuler.");
+                } finally {
+                    hideLoading();
+                }
+            }
+        }
+
+        function showAssignCoachModal(activityId) {
+            // Filter out already assigned coaches, but show the current one if any
+            const activity = currentActivities.find(a => a.id === activityId);
+            const availableCoaches = allUsers.filter(u => u.role === 'pembina' && !currentActivities.some(a => a.coachId === u.id && a.id !== activityId));
+            
+            // Add the currently assigned coach back to the list if they are assigned to this activity
+            if (activity && activity.coachId) {
+                const currentCoach = allUsers.find(u => u.id === activity.coachId);
+                if (currentCoach) {
+                    // Check if currentCoach is already in availableCoaches to avoid duplicates
+                    if (!availableCoaches.find(c => c.id === currentCoach.id)) {
+                        availableCoaches.unshift(currentCoach); // Add current coach to the start
+                    }
+                }
+            }
+
+
+            const options = availableCoaches.map(user => 
+                `<option value="${user.id}" ${user.id === activity.coachId ? 'selected' : ''}>${user.name} ${user.id === activity.coachId ? '(Saat Ini)' : ''}</option>`
+            ).join('');
+
+            showModal(`
+                <div class="bg-white p-6 rounded-xl w-full max-w-md card">
+                    <h3 class="text-2xl font-bold mb-4">Tugaskan Pembina untuk ${activity.name}</h3>
+                    <p class="text-sm text-gray-600 mb-4">Pembina saat ini: <span class="font-semibold">${activity.coachName}</span></p>
+
+                    ${allUsers.filter(u => u.role === 'pembina').length > 0 ? `
+                        <form id="assign-coach-form" onsubmit="event.preventDefault(); assignCoach('${activityId}', document.getElementById('coach-select').value);">
+                            <div class="mb-4">
+                                <label class="block text-gray-700 font-medium mb-1" for="coach-select">Pilih Pembina</label>
+                                <select id="coach-select" class="w-full p-2 border border-gray-300 rounded-lg" required>
+                                    <option value="" disabled>Pilih Pembina...</option>
+                                    ${options}
+                                </select>
+                            </div>
+                            <div class="flex justify-end space-x-3">
+                                <button type="button" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-2 px-4 rounded-lg" onclick="closeModal()">Batal</button>
+                                <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 px-4 rounded-lg">Tugaskan</button>
+                            </div>
+                        </form>
+                    ` : `
+                        <p class="text-yellow-600 p-3 bg-yellow-100 rounded-lg">Tidak ada pengguna berstatus 'pembina' yang terdaftar.</p>
+                        <div class="flex justify-end mt-4">
+                            <button type="button" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-2 px-4 rounded-lg" onclick="closeModal()">Tutup</button>
+                        </div>
+                    `}
+                </div>
+            `);
+        }
+        
+        async function assignCoach(activityId, coachId) {
+            showLoading();
+            try {
+                const coachUser = allUsers.find(u => u.id === coachId);
+                if (!coachUser) throw new Error("Pembina tidak ditemukan.");
+
+                const activityRef = doc(db, COLLECTION_ACTIVITIES, activityId);
+                await updateDoc(activityRef, {
+                    coachId: coachId,
+                    coachName: coachUser.name
+                });
+                closeModal();
+            } catch (error) {
+                console.error("Error assigning coach:", error);
+                alert("Gagal menugaskan Pembina.");
+            } finally {
+                hideLoading();
+            }
+        }
+
+
+        // --- SISWA VIEW (Lihat Ekstrakurikuler & Absensi) ---
+
+        let siswaActivities = [];
+
+        function renderSiswaDashboard() {
+            const content = document.getElementById('content');
+            content.innerHTML = `
+                <h2 class="text-3xl font-bold text-gray-800 mb-6">Jadwal Ekstrakurikuler</h2>
+                <div id="siswa-activity-list" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    <p class="text-gray-500">Memuat daftar ekstrakurikuler...</p>
+                </div>
+                <h3 class="text-xl font-bold text-gray-800 mt-10 mb-4">Status Absensi Anda Hari Ini</h3>
+                <div id="siswa-attendance-status" class="p-4 rounded-xl bg-indigo-100 border border-indigo-300 text-indigo-800">
+                    <p>Memuat status absensi...</p>
+                </div>
+            `;
+            listenForActivities(renderSiswaActivityList);
+            listenForSiswaAttendanceStatus();
+        }
+
+        function renderSiswaActivityList(activities) {
+            siswaActivities = activities;
+            const listContainer = document.getElementById('siswa-activity-list');
+            if (!listContainer) return;
+
+            const html = activities.map(activity => {
+                const iconMap = {
+                    "Voli": "volleyball", "Basket": "basketball", "Badminton": "feather",
+                    "Tari": "toughts", "Theater": "mask", "Pramuka": "badge-check",
+                    "Futsal": "footsteps", "Handball": "hand"
+                };
+                const iconName = iconMap[activity.name] || "clipboard-list";
+
+                return `
+                    <div class="bg-white p-5 rounded-xl card shadow-md hover:shadow-lg transition flex flex-col justify-between">
+                        <div>
+                            <div class="flex items-center space-x-3 mb-2">
+                                <i data-lucide="${iconName}" class="w-6 h-6 text-indigo-600"></i>
+                                <h3 class="text-xl font-bold text-gray-800">${activity.name}</h3>
+                            </div>
+                            <p class="text-gray-600 mb-3">${activity.description}</p>
+                            <p class="text-sm font-medium text-gray-700">Pembina: ${activity.coachName || 'Belum Ditugaskan'}</p>
+                        </div>
+                        <button class="mt-4 bg-indigo-500 hover:bg-indigo-600 text-white font-semibold py-2 px-4 rounded-lg flex items-center justify-center transition" onclick="showSiswaAbsensiModal('${activity.id}', '${activity.name}')">
+                            <i data-lucide="calendar-check" class="w-5 h-5 mr-2"></i> Isi Absensi
+                        </button>
+                    </div>
+                `;
+            }).join('');
+            listContainer.innerHTML = html;
+            lucide.createIcons();
+        }
+
+        function listenForSiswaAttendanceStatus() {
+            // This is just a basic date string check, which is fine for a demo.
+            const today = new Date().toDateString(); 
+            const q = query(collection(db, COLLECTION_ATTENDANCE), where('userId', '==', userId));
+            
+            onSnapshot(q, async (snapshot) => {
+                const statusContainer = document.getElementById('siswa-attendance-status');
+                if (!statusContainer) return;
+                
+                let foundToday = false;
+                let statusHtml = '';
+
+                // Find the latest attendance record for *today* regardless of activity
+                let latestTodayAttendance = null;
+                
+                snapshot.forEach(doc => {
+                    const data = doc.data();
+                    const dateString = data.date.toDate().toDateString();
+
+                    if (dateString === today) {
+                         if (!latestTodayAttendance || data.date.toMillis() > latestTodayAttendance.date.toMillis()) {
+                            latestTodayAttendance = { id: doc.id, ...data };
+                         }
+                    }
+                });
+
+                if (latestTodayAttendance) {
+                    foundToday = true;
+                    const data = latestTodayAttendance;
+                    const activity = siswaActivities.find(a => a.id === data.activityId);
+                    const activityName = activity ? activity.name : 'Kegiatan Tidak Dikenal';
+                    
+                    const statusColor = data.status === 'Hadir' ? 'text-green-600' : 
+                                        data.status === 'Izin' ? 'text-yellow-600' : 'text-red-600';
+
+                    statusHtml += `<p class="font-semibold text-lg">Absensi terakhir Anda tercatat untuk ${activityName} hari ini.</p>`;
+                    statusHtml += `<p class="mt-2">Status: <span class="font-bold ${statusColor}">${data.status}</span> pada pukul ${data.date.toDate().toLocaleTimeString('id-ID')}.</p>`;
+                    
+                }
+
+                if (!foundToday) {
+                    statusHtml = `<p class="font-semibold text-lg">Anda belum mengisi absensi hari ini.</p><p class="mt-1">Silakan pilih kegiatan di atas untuk mengisi.</p>`;
+                }
+
+                statusContainer.innerHTML = statusHtml;
+
+            }, (error) => {
+                console.error("Error listening to student attendance:", error);
+                document.getElementById('siswa-attendance-status').innerHTML = `<p class="text-red-500">Gagal memuat status absensi.</p>`;
+            });
+        }
+
+        function showSiswaAbsensiModal(activityId, activityName) {
+            showModal(`
+                <div class="bg-white p-6 rounded-xl w-full max-w-md card">
+                    <h3 class="text-2xl font-bold mb-4">Absensi ${activityName}</h3>
+                    <p class="text-gray-600 mb-4">Pilih status kehadiran Anda untuk kegiatan ${activityName} hari ini.</p>
+                    
+                    <form id="absensi-siswa-form" onsubmit="event.preventDefault(); submitAbsensi('${activityId}');">
+                        <div class="mb-6 space-y-2">
+                            <label class="inline-flex items-center">
+                                <input type="radio" name="status" value="Hadir" class="form-radio text-green-600 h-5 w-5" required>
+                                <span class="ml-2 text-gray-700 font-medium">Hadir</span>
+                            </label>
+                            <label class="inline-flex items-center ml-6">
+                                <input type="radio" name="status" value="Izin" class="form-radio text-yellow-600 h-5 w-5" required>
+                                <span class="ml-2 text-gray-700 font-medium">Izin</span>
+                            </label>
+                            <label class="inline-flex items-center ml-6">
+                                <input type="radio" name="status" value="Alpha" class="form-radio text-red-600 h-5 w-5" required>
+                                <span class="ml-2 text-gray-700 font-medium">Alpha (Tanpa Keterangan)</span>
+                            </label>
+                        </div>
+                        
+                        <div class="flex justify-end space-x-3">
+                            <button type="button" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-2 px-4 rounded-lg" onclick="closeModal()">Batal</button>
+                            <button type="submit" class="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 px-4 rounded-lg">Kirim Absensi</button>
+                        </div>
+                    </form>
+                </div>
+            `);
+        }
+
+        async function submitAbsensi(activityId) {
+            const form = document.getElementById('absensi-siswa-form');
+            const status = form.querySelector('input[name="status"]:checked').value;
+            
+            showLoading();
+
+            try {
+                // Check if already submitted today for ANY activity (Students usually only follow one)
+                const today = new Date().toDateString();
+                const q = query(collection(db, COLLECTION_ATTENDANCE), 
+                                where('userId', '==', userId));
+                
+                const snapshot = await getDocs(q);
+                let foundDoc = null;
+                snapshot.forEach(doc => {
+                    if (doc.data().date.toDate().toDateString() === today) {
+                        // If they submit for a new activity today, we treat it as an update/correction
+                        foundDoc = doc; 
+                    }
+                });
+                
+                const data = {
+                    activityId: activityId,
+                    userId: userId,
+                    userName: allUsers.find(u => u.id === userId)?.name || 'Siswa',
+                    status: status,
+                    date: serverTimestamp()
+                };
+
+                if (foundDoc) {
+                    // Update existing attendance record (useful if student changes their mind or activity)
+                    await updateDoc(doc(db, COLLECTION_ATTENDANCE, foundDoc.id), data);
+                } else {
+                    // Create new attendance record
+                    await addDoc(collection(db, COLLECTION_ATTENDANCE), data);
+                }
+                
+                closeModal();
+                alert("Absensi berhasil dikirim/diperbarui!");
+            } catch (error) {
+                console.error("Error submitting attendance:", error);
+                alert("Gagal mengirim absensi. Coba lagi.");
+            } finally {
+                hideLoading();
+            }
+        }
+
+
+        // --- PEMBINA VIEW (Mendata Kehadiran) ---
+
+        function renderPembinaDashboard() {
+            const content = document.getElementById('content');
+            content.innerHTML = `
+                <h2 class="text-3xl font-bold text-gray-800 mb-6">Dashboard Pembina</h2>
+                <div id="pembina-activity-info">
+                    <p class="text-gray-500">Mencari kegiatan yang ditugaskan...</p>
+                </div>
+                <div id="pembina-attendance-list" class="mt-8">
+                    <p class="text-gray-500">Memuat daftar absensi hari ini...</p>
+                </div>
+            `;
+            listenForPembinaActivity();
+        }
+        
+        let assignedActivity = null;
+
+        function listenForPembinaActivity() {
+             const q = query(collection(db, COLLECTION_ACTIVITIES), where('coachId', '==', userId));
+             onSnapshot(q, (snapshot) => {
+                 const infoContainer = document.getElementById('pembina-activity-info');
+                 
+                 if (snapshot.empty) {
+                     assignedActivity = null;
+                     infoContainer.innerHTML = `<p class="p-4 rounded-lg bg-yellow-100 text-yellow-800 border border-yellow-300 font-medium">Anda belum ditugaskan sebagai Pembina untuk kegiatan apapun. Hubungi Admin.</p>`;
+                     document.getElementById('pembina-attendance-list').innerHTML = '';
+                 } else {
+                     assignedActivity = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() };
+                     infoContainer.innerHTML = `
+                         <div class="p-4 rounded-xl bg-indigo-100 border border-indigo-300 text-indigo-800 font-semibold">
+                             Kegiatan yang Anda Bimbing: <span class="text-indigo-700">${assignedActivity.name}</span>
+                         </div>
+                         <button class="mt-4 bg-purple-600 hover:bg-purple-700 text-white font-semibold py-2 px-4 rounded-lg flex items-center" onclick="showPembinaAbsensiModal()">
+                            <i data-lucide="list-checks" class="w-5 h-5 mr-2"></i> Input Kehadiran Siswa
+                         </button>
+                     `;
+                     listenForTodayAttendance(assignedActivity.id);
+                 }
+                 lucide.createIcons();
+             }, (error) => {
+                 console.error("Error listening to pembina activity:", error);
+                 document.getElementById('pembina-activity-info').innerHTML = `<p class="text-red-500">Gagal memuat data kegiatan.</p>`;
+             });
+        }
+
+        function listenForTodayAttendance(activityId) {
+            const today = new Date().toDateString();
+            const q = query(collection(db, COLLECTION_ATTENDANCE), where('activityId', '==', activityId));
+
+            onSnapshot(q, (snapshot) => {
+                const listContainer = document.getElementById('pembina-attendance-list');
+                const todayAttendance = [];
+                
+                snapshot.forEach(doc => {
+                    const data = doc.data();
+                    if (data.date.toDate().toDateString() === today) {
+                        todayAttendance.push({ id: doc.id, ...data });
+                    }
+                });
+                
+                renderPembinaAttendanceList(todayAttendance);
+
+            }, (error) => {
+                console.error("Error listening to daily attendance:", error);
+                document.getElementById('pembina-attendance-list').innerHTML = `<p class="text-red-500">Gagal memuat daftar kehadiran.</p>`;
+            });
+        }
+
+        function renderPembinaAttendanceList(attendance) {
+            const listContainer = document.getElementById('pembina-attendance-list');
+            if (!listContainer) return;
+
+            if (attendance.length === 0) {
+                listContainer.innerHTML = `<p class="text-gray-600 p-4 border rounded-lg bg-yellow-50">Belum ada absensi yang tercatat hari ini.</p>`;
+                return;
+            }
+
+            const html = `
+                <h4 class="text-xl font-semibold mb-3">Kehadiran Siswa Hari Ini (${new Date().toLocaleDateString('id-ID')})</h4>
+                <div class="bg-white rounded-xl shadow overflow-hidden">
+                    <table class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Nama Siswa</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Waktu Input</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200">
+                            ${attendance.map(item => {
+                                const statusClass = item.status === 'Hadir' ? 'text-green-600 bg-green-100' :
+                                                    item.status === 'Izin' ? 'text-yellow-600 bg-yellow-100' :
+                                                    'text-red-600 bg-red-100';
+                                return `
+                                    <tr>
+                                        <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">${item.userName}</td>
+                                        <td class="px-6 py-4 whitespace-nowrap">
+                                            <span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${statusClass}">
+                                                ${item.status}
+                                            </span>
+                                        </td>
+                                        <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">${item.date.toDate().toLocaleTimeString('id-ID')}</td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            `;
+            listContainer.innerHTML = html;
+        }
+
+        // --- Pembina Absensi Input ---
+        
+        async function fetchAllStudents() {
+            // Fetch all users who are marked as 'siswa'
+            const q = query(collection(db, COLLECTION_USERS), where('role', '==', 'siswa'));
+            const snapshot = await getDocs(q);
+            return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        }
+
+        async function showPembinaAbsensiModal() {
+            if (!assignedActivity) return;
+
+            showLoading();
+            const students = await fetchAllStudents();
+            
+            // Fetch today's existing attendance for the assigned activity
+            const today = new Date().toDateString();
+            const qAttendance = query(collection(db, COLLECTION_ATTENDANCE), 
+                                      where('activityId', '==', assignedActivity.id));
+            const attendanceSnap = await getDocs(qAttendance);
+            
+            const existingAttendance = {};
+            attendanceSnap.forEach(doc => {
+                const data = doc.data();
+                if (data.date.toDate().toDateString() === today) {
+                    existingAttendance[data.userId] = { id: doc.id, status: data.status };
+                }
+            });
+            
+            hideLoading();
+            
+            const attendanceList = students.map(student => {
+                const existing = existingAttendance[student.id];
+                const statusHadir = existing && existing.status === 'Hadir' ? 'checked' : '';
+                const statusIzin = existing && existing.status === 'Izin' ? 'checked' : '';
+                const statusAlpha = existing && existing.status === 'Alpha' ? 'checked' : '';
+
+                return `
+                    <div class="flex justify-between items-center py-2 border-b last:border-b-0">
+                        <span class="font-medium text-gray-700">${student.name}</span>
+                        <div class="flex space-x-3">
+                            <label class="inline-flex items-center">
+                                <input type="radio" name="status_${student.id}" value="Hadir" class="form-radio text-green-600 h-4 w-4" ${statusHadir} required>
+                                <span class="ml-1 text-xs text-gray-600">Hadir</span>
+                            </label>
+                            <label class="inline-flex items-center">
+                                <input type="radio" name="status_${student.id}" value="Izin" class="form-radio text-yellow-600 h-4 w-4" ${statusIzin} required>
+                                <span class="ml-1 text-xs text-gray-600">Izin</span>
+                            </label>
+                            <label class="inline-flex items-center">
+                                <input type="radio" name="status_${student.id}" value="Alpha" class="form-radio text-red-600 h-4 w-4" ${statusAlpha} required>
+                                <span class="ml-1 text-xs text-gray-600">Alpha</span>
+                            </label>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            showModal(`
+                <div class="bg-white p-6 rounded-xl w-full max-w-xl card scroll-container">
+                    <h3 class="text-2xl font-bold mb-4">Input Absensi untuk ${assignedActivity.name}</h3>
+                    <p class="text-sm text-gray-600 mb-4">Pembina dapat mendata kehadiran semua siswa di sini. Status yang sudah terdata akan ditandai.</p>
+                    
+                    <form id="absensi-pembina-form" onsubmit="event.preventDefault(); submitPembinaAbsensi('${assignedActivity.id}');">
+                        <div class="mb-6 space-y-2">
+                            ${attendanceList}
+                        </div>
+                        
+                        <div class="flex justify-end space-x-3 mt-6 sticky bottom-0 bg-white pt-4 border-t">
+                            <button type="button" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-2 px-4 rounded-lg" onclick="closeModal()">Batal</button>
+                            <button type="submit" class="bg-purple-600 hover:bg-purple-700 text-white font-semibold py-2 px-4 rounded-lg">Simpan Kehadiran</button>
+                        </div>
+                    </form>
+                </div>
+            `);
+        }
+
+        async function submitPembinaAbsensi(activityId) {
+            const form = document.getElementById('absensi-pembina-form');
+            const students = await fetchAllStudents();
+            const today = new Date().toDateString();
+            showLoading();
+
+            try {
+                // Fetch existing attendance to know whether to addDoc or updateDoc
+                const qAttendance = query(collection(db, COLLECTION_ATTENDANCE), 
+                                          where('activityId', '==', activityId));
+                const attendanceSnap = await getDocs(qAttendance);
+                const existingAttendance = {};
+                attendanceSnap.forEach(doc => {
+                    const data = doc.data();
+                    if (data.date.toDate().toDateString() === today) {
+                        existingAttendance[data.userId] = doc.id;
+                    }
+                });
+
+                for (const student of students) {
+                    const statusInput = form.querySelector(`input[name="status_${student.id}"]:checked`);
+                    if (!statusInput) continue; // Skip if status is not set
+
+                    const status = statusInput.value;
+                    const docId = existingAttendance[student.id];
+
+                    const data = {
+                        activityId: activityId,
+                        userId: student.id,
+                        userName: student.name,
+                        status: status,
+                        date: serverTimestamp()
+                    };
+
+                    if (docId) {
+                        await updateDoc(doc(db, COLLECTION_ATTENDANCE, docId), data);
+                    } else {
+                        await addDoc(collection(db, COLLECTION_ATTENDANCE), data);
+                    }
+                }
+
+                closeModal();
+                alert("Data kehadiran berhasil disimpan!");
+
+            } catch (error) {
+                console.error("Error submitting pembina attendance:", error);
+                alert("Gagal menyimpan data kehadiran.");
+            } finally {
+                hideLoading();
+            }
+        }
+        
+        // --- Global Exports (Mandatory for inline HTML event handlers) ---
+        window.saveActivity = saveActivity;
+        window.deleteActivity = deleteActivity;
+        window.showAddActivityModal = showAddActivityModal;
+        window.showEditActivityModal = showEditActivityModal;
+        window.showAssignCoachModal = showAssignCoachModal;
+        window.assignCoach = assignCoach;
+        window.closeModal = closeModal;
+        window.handleLogout = handleLogout;
+        window.showSiswaAbsensiModal = showSiswaAbsensiModal;
+        window.submitAbsensi = submitAbsensi;
+        window.showPembinaAbsensiModal = showPembinaAbsensiModal;
+        window.submitPembinaAbsensi = submitPembinaAbsensi;
+
+
+        // Start the application
+        initFirebase();
+
+    </script>
+</body>
+</html>
